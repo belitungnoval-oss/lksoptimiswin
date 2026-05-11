@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Peta Jarak & Transportasi Indonesia</title>
+    <!-- Tailwind CSS for styling -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Leaflet CSS -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <style>
+        #map { height: 100vh; width: 100%; z-index: 1; }
+        
+        @keyframes pin-glow {
+            0% { filter: drop-shadow(0 0 0px #ef4444) hue-rotate(140deg); transform: scale(1); }
+            50% { filter: drop-shadow(0 0 15px #ef4444) hue-rotate(140deg); transform: scale(1.1); }
+            100% { filter: drop-shadow(0 0 0px #ef4444) hue-rotate(140deg); transform: scale(1); }
+        }
+        .connecting-pin {
+            animation: pin-glow 1.5s infinite ease-in-out;
+            z-index: 1000 !important;
+        }
+
+        /* Sidebar Modal Styling */
+        .route-modal {
+            position: fixed;
+            top: 20px;
+            left: 20px;
+            width: 350px;
+            max-height: calc(100vh - 40px);
+            background: rgb(255, 255, 255);
+            z-index: 1000;
+            border-radius: 1rem;
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.1), 0 8px 10px -6px rgba(0, 0, 0, 0.1);
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+        .results-container {
+            overflow-y: auto;
+            flex-grow: 1;
+        }
+        ::-webkit-scrollbar { width: 6px; }
+        ::-webkit-scrollbar-thumb { background: #e2e8f0; border-radius: 10px; }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-900 font-sans">
+
+    <!-- Main Map Container -->
+    <div id="map"></div>
+
+    <!-- Find Route Modal (Fixed Left) -->
+    <div class="route-modal border border-slate-200">
+        <div class="p-5 border-b border-slate-100 bg-white">
+            <h2 class="text-xl font-bold text-red-700 flex items-center gap-2">
+                <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M16.2 7.8l-2 2.6c-.7.9-2.1.9-2.8 0l-2-2.6"/><path d="M7.8 16.2l2.6-2c.9-.7.9-2.1 0-2.8l-2.6-2"/><path d="M16.2 16.2l-2.6-2c-.9-.7-.9-2.1 0-2.8l2.6-2"/></svg>
+                Find Route
+            </h2>
+            <p class="text-xs text-slate-500 mt-1">Cari rute terbaik antar lokasi di indonesia</p>
+        </div>
+
+        <div class="p-5 space-y-4 bg-slate-50">
+            <div id="connectingStatus" class="hidden bg-orange-100 border border-orange-200 p-3 rounded-lg text-orange-800 text-xs animate-pulse mb-2">
+                <span class="font-bold">Mode Pilih Tujuan:</span> Klik lokasi di peta...
+                <button onclick="cancelConnection()" class="block mt-1 underline">Batal</button>
+            </div>
+
+            <div class="space-y-3">
+                <div>
+                    <label class="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1">From Pinpoint</label>
+                    <input type="text" id="fromInput" oninput="validateRouteForm()" placeholder="Ketik nama lokasi awal..." class="w-full p-2.5 text-sm border border-slate-300 rounded-lg focus:ring-2 focus:ring-red-500 outline-none transition-all">
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1">To Pinpoint</label>
+                    <input type="text" id="toInput" oninput="validateRouteForm()" placeholder="Ketik nama lokasi tujuan..." class="w-full p-2.5 text-sm border border-slate-300 rounded-lg focus:ring-2 focus:ring-red-500 outline-none transition-all">
+                </div>
+            </div>
+
+            <div class="flex gap-2 pt-1">
+                <button id="searchBtn" disabled onclick="findRoutes()" class="flex-grow bg-red-600 hover:bg-red-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white font-bold py-2.5 rounded-lg transition duration-200 text-sm shadow-sm">
+                    Search Routes
+                </button>
+                <select id="sortCriteria" onchange="findRoutes()" class="p-2 border border-slate-300 rounded-lg text-xs outline-none bg-white">
+                    <option value="time">Fastest</option>
+                    <option value="cost">Cheapest</option>
+                </select>
+            </div>
+        </div>
+
+        <!-- Results Display -->
+        <div id="resultsList" class="results-container p-5 hidden">
+            <h3 class="text-xs font-bold text-slate-400 uppercase tracking-widest mb-4">Available Routes</h3>
+            <div id="routesPlaceholder" class="space-y-3">
+                <!-- Routes injected here -->
+            </div>
+        </div>
+    </div>
+
+    <!-- Leaflet JS -->
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script>
+        const transportConfig = {
+            train: { color: '#FF0000', speed: 120, costPerKm: 500, label: 'Kereta Api' },
+            bus: { color: '#FF0000', speed: 80, costPerKm: 100, label: 'Bus' },
+            airplane: { color: '#FF0000', speed: 800, costPerKm: 1000, label: 'Pesawat' }
+        };
+
+        const defaultLocations = [
+            { name: "Banda Aceh", lat: 5.5483, lng: 95.3238 },
+            { name: "Medan", lat: 3.5952, lng: 98.6722 },
+            { name: "Padang", lat: -0.9471, lng: 100.4172 },
+            { name: "Pekanbaru", lat: 0.5071, lng: 101.4478 },
+            { name: "Palembang", lat: -2.9761, lng: 104.7754 },
+            { name: "Jakarta", lat: -6.2088, lng: 106.8456 },
+            { name: "Bandung", lat: -6.9175, lng: 107.6191 },
+            { name: "Semarang", lat: -6.9667, lng: 110.4167 },
+            { name: "Yogyakarta", lat: -7.7956, lng: 110.3695 },
+            { name: "Surabaya", lat: -7.2575, lng: 112.7521 },
+            { name: "Denpasar", lat: -8.6705, lng: 115.2126 },
+            { name: "Mataram", lat: -8.5771, lng: 116.0961 },
+            { name: "Kupang", lat: -10.1772, lng: 123.6070 },
+            { name: "Pontianak", lat: -0.0263, lng: 109.3425 },
+            { name: "Banjarmasin", lat: -3.3167, lng: 114.5900 },
+            { name: "Samarinda", lat: -0.4949, lng: 117.1492 },
+            { name: "Manado", lat: 1.4748, lng: 124.8421 },
+            { name: "Makassar", lat: -5.1476, lng: 119.4146 },
+            { name: "Ambon", lat: -3.6547, lng: 128.1906 },
+            { name: "Jayapura", lat: -2.5916, lng: 140.6690 },
+            { name: "Sorong", lat: -0.8765, lng: 131.2558 }
+        ];
+
+        let locations = [...defaultLocations];
+        let map, polyline;
+        let mapMarkers = []; 
+        let isConnectingMode = false;
+        let connectionSourceId = null;
+
+        const redIcon = new L.Icon({
+            iconUrl: 'https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-2x-red.png',
+            shadowUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/0.7.7/images/marker-shadow.png',
+            iconSize: [25, 41],
+            iconAnchor: [12, 41],
+            popupAnchor: [1, -34],
+            shadowSize: [41, 41]
+        });
+
+        function initMap() {
+            map = L.map('map', { doubleClickZoom: false, zoomControl: false }).setView([-2.5489, 118.0149], 5);
+            L.control.zoom({ position: 'topright' }).addTo(map);
+            L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
+
+            loadPersistedLocations();
+            renderAllMarkers();
+
+            map.on('dblclick', function(e) {
+                if(isConnectingMode) return;
+                const { lat, lng } = e.latlng;
+                const popupContent = `
+                    <div class="p-2 min-w-[150px]">
+                        <label class="block text-xs font-bold mb-1">Nama Lokasi Baru:</label>
+                        <input type="text" id="newLocName" class="w-full p-1 border rounded text-sm mb-2" placeholder="Nama..." autofocus>
+                        <button onclick="saveNewLocation(${lat}, ${lng})" class="w-full bg-red-600 text-white text-xs py-1.5 rounded font-bold hover:bg-red-700">Simpan Titik</button>
+                    </div>
+                `;
+                L.popup().setLatLng(e.latlng).setContent(popupContent).openOn(map);
+            });
+        }
+
+        function loadPersistedLocations() {
+            const stored = localStorage.getItem('indonesia_custom_pins');
+            if (stored) {
+                const customData = JSON.parse(stored);
+                customData.forEach(loc => locations.push(loc));
+            }
+        }
+
+        function persistLocations() {
+            const customOnly = locations.filter(l => l.isCustom);
+            localStorage.setItem('indonesia_custom_pins', JSON.stringify(customOnly));
+        }
+
+        function renderAllMarkers() {
+            mapMarkers.forEach(m => map.removeLayer(m));
+            mapMarkers = [];
+            locations.forEach((loc, idx) => {
+                const isCustom = !!loc.isCustom;
+                const marker = L.marker([loc.lat, loc.lng], { 
+                    icon: redIcon
+                }).addTo(map);
+                marker._locId = loc.id || `default-${idx}`;
+                marker._locName = loc.name;
+                
+                marker.on('click', (e) => {
+                    if (isConnectingMode) {
+                        L.DomEvent.stopPropagation(e);
+                        document.getElementById('toInput').value = loc.name;
+                        validateRouteForm();
+                        findRoutes();
+                        cancelConnection();
+                    }
+                });
+
+                const popupDiv = document.createElement('div');
+                popupDiv.className = 'p-1 text-center';
+                popupDiv.innerHTML = `
+                    <div class="font-bold text-sm mb-2">${loc.name}</div>
+                    <div class="flex flex-col gap-1">
+                        <button onclick="startConnection('${marker._locId}', '${loc.name}')" class="bg-red-600 text-white text-[10px] px-2 py-1.5 rounded hover:bg-red-700 font-semibold">Hubungkan Sebagai Asal</button>
+                        ${isCustom ? `<button onclick="deleteMarker('${marker._locId}')" class="bg-slate-100 text-slate-600 text-[10px] px-2 py-1.5 rounded hover:bg-red-50 hover:text-red-600">Hapus Pin</button>` : ''}
+                    </div>
+                `; 
+                marker.bindPopup(popupDiv);
+                mapMarkers.push(marker);
+            });
+        }
+
+        window.startConnection = function(id, name) {
+            isConnectingMode = true;
+            connectionSourceId = id;
+            document.getElementById('fromInput').value = name;
+            validateRouteForm();
+            map.closePopup();
+            const sourceMarker = mapMarkers.find(m => m._locId === id);
+            if(sourceMarker && sourceMarker._icon) sourceMarker._icon.classList.add('connecting-pin');
+            document.getElementById('connectingStatus').classList.remove('hidden');
+        };
+
+        window.cancelConnection = function() {
+            isConnectingMode = false;
+            const sourceMarker = mapMarkers.find(m => m._locId === connectionSourceId);
+            if(sourceMarker && sourceMarker._icon) sourceMarker._icon.classList.remove('connecting-pin');
+            connectionSourceId = null;
+            document.getElementById('connectingStatus').classList.add('hidden');
+        };
+
+        function validateRouteForm() {
+            const fromVal = document.getElementById('fromInput').value.trim().toLowerCase();
+            const toVal = document.getElementById('toInput').value.trim().toLowerCase();
+            const searchBtn = document.getElementById('searchBtn');
+
+            const fromLoc = locations.find(l => l.name.toLowerCase() === fromVal);
+            const toLoc = locations.find(l => l.name.toLowerCase() === toVal);
+
+            const isValid = fromLoc && toLoc && fromLoc !== toLoc;
+            searchBtn.disabled = !isValid;
+        }
+
+        function findRoutes() {
+            const fromVal = document.getElementById('fromInput').value.trim().toLowerCase();
+            const toVal = document.getElementById('toInput').value.trim().toLowerCase();
+            const sortCriteria = document.getElementById('sortCriteria').value;
+
+            const fromLoc = locations.find(l => l.name.toLowerCase() === fromVal);
+            const toLoc = locations.find(l => l.name.toLowerCase() === toVal);
+
+            if (!fromLoc || !toLoc) return;
+
+            const dist = calculateHaversine(fromLoc.lat, fromLoc.lng, toLoc.lat, toLoc.lng);
+            
+            // Generate rute berdasarkan moda transportasi (Simulasi opsi rute)
+            let routes = Object.keys(transportConfig).map(key => {
+                const mode = transportConfig[key];
+                const hours = dist / mode.speed;
+                const totalCost = dist * mode.costPerKm;
+                
+                return {
+                    mode: key,
+                    modeLabel: mode.label,
+                    color: mode.color,
+                    durationHours: hours,
+                    cost: totalCost,
+                    distance: dist,
+                    from: fromLoc,
+                    to: toLoc
+                };
+            });
+
+            // Sort berdasarkan kriteria
+            if (sortCriteria === 'time') {
+                routes.sort((a, b) => a.durationHours - b.durationHours);
+            } else {
+                routes.sort((a, b) => a.cost - b.cost);
+            }
+
+            displayRoutes(routes.slice(0, 10));
+        }
+
+        function displayRoutes(routes) {
+            const container = document.getElementById('routesPlaceholder');
+            const listDiv = document.getElementById('resultsList');
+            container.innerHTML = '';
+            listDiv.classList.remove('hidden');
+
+            routes.forEach((route, index) => {
+                const h = Math.floor(route.durationHours);
+                const m = Math.round((route.durationHours - h) * 60);
+                const timeStr = `${h > 0 ? h + 'h ' : ''}${m}m`;
+                const costStr = new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 }).format(route.cost);
+
+                const routeEl = document.createElement('div');
+                routeEl.className = "p-4 bg-white border border-slate-200 rounded-xl hover:border-red-300 hover:shadow-sm cursor-pointer transition-all group";
+                routeEl.innerHTML = `
+                    <div class="flex justify-between items-start mb-2">
+                        <span class="text-xs font-bold px-2 py-0.5 rounded-full bg-red-50 text-red-600">Option ${index + 1}</span>
+                        <span class="text-[10px] font-bold text-slate-400 uppercase">${route.modeLabel}</span>
+                    </div>
+                    <div class="text-sm font-bold text-slate-800 mb-1 group-hover:text-red-600">${route.from.name} → ${route.to.name}</div>
+                    <div class="flex items-center gap-3 text-[11px] text-slate-500">
+                        <div class="flex items-center gap-1">
+                            <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
+                            ${timeStr}
+                        </div>
+                        <div class="flex items-center gap-1 font-bold text-green-600">
+                            ${costStr}
+                        </div>
+                    </div>
+                `;
+                routeEl.onclick = () => drawRoute(route);
+                container.appendChild(routeEl);
+            });
+        }
+
+        function drawRoute(route) {
+            if (polyline) map.removeLayer(polyline);
+            const modeInfo = transportConfig[route.mode];
+            
+            polyline = L.polyline([[route.from.lat, route.from.lng], [route.to.lat, route.to.lng]], {
+                color: modeInfo.color,
+                weight: 5,
+                dashArray: route.mode === 'airplane' ? '10, 10' : null,
+                opacity: 0.9
+            }).addTo(map);
+
+            map.fitBounds(polyline.getBounds(), { padding: [100, 100] });
+        }
+
+        function calculateHaversine(lat1, lon1, lat2, lon2) {
+            const R = 6371;
+            const dLat = (lat2 - lat1) * Math.PI / 180;
+            const dLon = (lon2 - lon1) * Math.PI / 180;
+            const a = Math.sin(dLat/2)**2 + Math.cos(lat1 * Math.PI/180) * Math.cos(lat2 * Math.PI/180) * Math.sin(dLon/2)**2;
+            return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+        }
+
+        function saveNewLocation(lat, lng) {
+            const name = document.getElementById('newLocName').value;
+            if (!name) return;
+            const newLoc = { name, lat, lng, isCustom: true, id: Date.now() };
+            locations.push(newLoc);
+            persistLocations();
+            renderAllMarkers();
+            map.closePopup();
+        }
+
+        window.deleteMarker = function(id) {
+            locations = locations.filter(l => l.id != id);
+            persistLocations();
+            renderAllMarkers();
+        };
+
+        window.onload = initMap;
+    </script>
+</body>
+</html>
